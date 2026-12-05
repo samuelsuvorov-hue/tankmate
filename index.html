@@ -1075,7 +1075,7 @@ $('cutSkip').onclick=endCut;
 const colName=c=>c===1?'White':'Black';
 function refresh(){const s=G.s,st=$('status'),big=$('stBig'),small=$('stSmall'),chk=E.inCheck(s)&&!G.over;
   st.classList.toggle('over',!!G.over);st.classList.toggle('check',chk);big.classList.remove('dots');let b='',sm='';
-  if(G.over){const o=G.over;b=o.type==='mate'?`Checkmate. ${colName(o.win)} wins.`:o.type==='stalemate'?'Stalemate. The game is drawn.':o.type==='repetition'?'Draw by repetition.':o.type==='fifty'?'Draw by the fifty-move rule.':o.type==='resign'?`${colName(o.win)} wins. ${colName(-o.win)} resigned.`:'Draw. Neither side can checkmate.';
+  if(G.over){const o=G.over;b=o.type==='mate'?`Checkmate. ${colName(o.win)} wins.`:o.type==='stalemate'?'Stalemate. The game is drawn.':o.type==='repetition'?'Draw by repetition.':o.type==='fifty'?'Draw by the fifty-move rule.':o.type==='resign'?`${colName(o.win)} wins. ${colName(-o.win)} resigned.`:o.type==='left'?`${colName(o.win)} wins. The opponent left the game.`:'Draw. Neither side can checkmate.';
     sm=G.mode==='ai'&&o.type==='mate'?(o.win===G.human?'Well played. Start a new game or take back a move to try another line.':(G.bot?'Stalin bot':'The computer')+' got you this time. Take back a move or start again.'):`${Math.ceil(G.hist.length/2)} moves played.`}
   else if(G.thinking){b=G.bot?'Stalin bot is thinking':'The computer is thinking';big.classList.add('dots');sm=`Playing ${colName(-G.human)} at Elo ${G.elo}.`}
   else if(G.mode==='online'){const my=s.t===G.human;b=my?(chk?'Check. Your move.':'Your move'):chk?'Check. Opponent to move':'Opponent is thinking';if(!my)big.classList.add('dots');sm=`Online game in room ${G.net.code}. You play ${colName(G.human)}.`}
@@ -1416,18 +1416,19 @@ const onMsg=t=>{$('onStatus').textContent=t};
 function onUI(st){$('online').dataset.st=st;const idle=st==='idle';$('onPlay').disabled=$('onCreate').disabled=$('onCode').disabled=!idle;
   $('onCancel').hidden=st!=='wait';$('onResign').hidden=st!=='play';if(st!=='wait')$('onRoom').hidden=true}
 function onOff(){onUI('off');onMsg('Online play works on the claude.ai page, for people the page is shared with.')}
-(async()=>{try{if(!window.claude||!claude.use)return onOff();const[db,user]=await Promise.all([claude.use('db'),claude.use('user')]);
-  const me=user&&await user.id();if(!db||!me)return onOff();Object.assign(NET,{db,user,me});
+(async()=>{try{let db=null,user=null,me=null;if(window.claude&&claude.use){[db,user]=await Promise.all([claude.use('db'),claude.use('user')]);me=user&&await user.id()}
+  if(!db||!me)return p2pInit();Object.assign(NET,{db,user,me,mode:'db'});
   onUI('idle');onMsg('Press Play to meet a random opponent, or type a friend\'s room code first. Create room makes a code to share.');showMine();resumeOnline()}catch(e){onOff()}})();
 const newCode=()=>Array.from({length:5},()=>CODE_ABC[Math.floor(Math.random()*CODE_ABC.length)]).join('');
 const roomRef=c=>NET.db.doc('rooms/'+c);
 // one write at a time to the room, in order
-function roomWrite(c,data){NET.wq=NET.wq.then(()=>roomRef(c).update(data)).catch(e=>{onMsg('Could not reach the game server ('+(e&&e.code||'error')+'). Your last move may not have been sent.')});return NET.wq}
+function roomWrite(c,data){if(NET.mode==='p2p')return p2pSend(data);NET.wq=NET.wq.then(()=>roomRef(c).update(data)).catch(e=>{onMsg('Could not reach the game server ('+(e&&e.code||'error')+'). Your last move may not have been sent.')});return NET.wq}
 
 async function createRoom(pub){let code;for(let i=0;i<6;i++){code=newCode();const ex=await roomRef(code).get();if(!ex.exists||ex.data().st==='done')break}
   await roomRef(code).set({code,pub,host:NET.me,guest:null,hc:Math.random()<.5?1:-1,st:'wait',mv:[],res:null,at:Date.now()});waitRoom(code,pub)}
-function waitRoom(code,pub){onUI('wait');NET.code=code;try{localStorage.setItem(ONLINE_KEY,code)}catch(e){}
-  if(pub)onMsg('Looking for an opponent…');else{$('onRoom').hidden=false;$('onRoomCode').textContent=code;onMsg('Send this code to your friend. The game starts when they type it and press Play.')}
+function waitUI(code,pub){onUI('wait');NET.code=code;
+  if(pub)onMsg('Looking for an opponent…');else{$('onRoom').hidden=false;$('onRoomCode').textContent=code;onMsg('Send this code to your friend. The game starts when they type it and press Play.')}}
+function waitRoom(code,pub){waitUI(code,pub);try{localStorage.setItem(ONLINE_KEY,code)}catch(e){}
   watchRoom(code);clearInterval(NET.poll);
   // two people pressing Play at the same moment would each make a room and wait forever: the newer room's owner keeps looking and moves to the older one
   if(pub)NET.poll=setInterval(async()=>{if(NET.code!==code||G.mode==='online')return clearInterval(NET.poll);const o=(await openRooms()).find(d=>d.code!==code&&d.at<NET.at0);
@@ -1470,13 +1471,63 @@ function finishOnline(){if(G.net.done)return;G.net.done=true;onUI('idle');try{lo
   onMsg('Game over. Press Play for another opponent.');analyzeGame()}
 // leaving: resign a running game, take down a room nobody joined yet
 function leaveOnline(){clearInterval(NET.poll);if(G.mode==='online'&&!G.over)resignOnline();
-  if($('online').dataset.st==='wait'&&NET.code)dropMine(NET.code).catch(()=>{});if(NET.unsub){NET.unsub();NET.unsub=null}NET.code=null;
+  if(NET.mode==='p2p')setTimeout(p2pClose,600);else if($('online').dataset.st==='wait'&&NET.code)dropMine(NET.code).catch(()=>{});if(NET.unsub){NET.unsub();NET.unsub=null}NET.code=null;
   if(NET.db&&$('online').dataset.st!=='off'){onUI('idle')}try{localStorage.removeItem(ONLINE_KEY)}catch(e){}}
-async function cancelWait(){clearInterval(NET.poll);const c=NET.code;if(c&&!(await dropMine(c).catch(()=>false))){const s=await roomRef(c).get();if(s.exists&&s.data().guest)return}
+async function cancelWait(){clearInterval(NET.poll);if(NET.mode==='p2p'){p2pClose();NET.code=null;onUI('idle');onMsg('Stopped looking.');return}const c=NET.code;if(c&&!(await dropMine(c).catch(()=>false))){const s=await roomRef(c).get();if(s.exists&&s.data().guest)return}
   if(NET.unsub){NET.unsub();NET.unsub=null}NET.code=null;try{localStorage.removeItem(ONLINE_KEY)}catch(e){}onUI('idle');onMsg('Stopped looking.')}
-async function resumeOnline(){let c=null;try{c=localStorage.getItem(ONLINE_KEY)}catch(e){}if(!c)return;const s=await roomRef(c).get().catch(()=>null);
+async function resumeOnline(){if(NET.mode!=='db')return;let c=null;try{c=localStorage.getItem(ONLINE_KEY)}catch(e){}if(!c)return;const s=await roomRef(c).get().catch(()=>null);
   const d=s&&s.exists?s.data():null;if(!d||(d.host!==NET.me&&d.guest!==NET.me)||d.st==='done'){try{localStorage.removeItem(ONLINE_KEY)}catch(e){}return}
   NET.code=c;if(d.st==='wait')waitRoom(c,d.pub);else{watchRoom(c);startOnline(d)}}
+
+/* ---------- the same online play without claude.ai (GitHub Pages, the desktop copy): the two browsers talk directly through PeerJS ----------
+   Create room: you become the peer "<PREFIX><CODE>" and wait. Typing a code connects to that peer.
+   Play: whoever holds the one shared lobby name waits there; the next player connects to the lobby, is told the waiting
+   player's room code, and joins that room, and the waiting player lets the lobby name go for the next pair.
+   The host deals the colours and both sides keep the same room record as in the claude.ai version. */
+const P2P={peer:null,lobby:null,conn:null,doc:null,opp:null,tries:0},PREFIX='tankmate-x7k-room-',LOBBY='tankmate-x7k-lobby',RATE_KEY='gambitHall.rating';
+const PEERJS='https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
+function loadPeerJS(){return window.Peer?Promise.resolve():new Promise((res,rej)=>{const sc=document.createElement('script');sc.src=PEERJS;sc.onload=res;sc.onerror=()=>rej({code:'peerjs'});document.head.appendChild(sc)})}
+function p2pInit(){let id=null;try{id=localStorage.getItem('gambitHall.pid');if(!id){id='p'+Math.random().toString(36).slice(2,12);localStorage.setItem('gambitHall.pid',id)}}catch(e){id='p'+Math.random().toString(36).slice(2,12)}
+  Object.assign(NET,{mode:'p2p',me:id});onUI('idle');onMsg('Press Play to meet a random opponent, or type a friend\'s room code first. Create room makes a code to share.');showMine()}
+function p2pClose(){for(const k of['conn','lobby','peer']){try{P2P[k]&&(P2P[k].close?P2P[k].close():0)}catch(e){}try{k!=='conn'&&P2P[k]&&P2P[k].destroy()}catch(e){}P2P[k]=null}}
+function p2pFail(t){p2pClose();onUI('idle');onMsg(t)}
+// host: own the room name, deal colours to whoever connects first
+async function p2pHost(code,pub){await loadPeerJS();p2pClose();const peer=new Peer(PREFIX+code);P2P.peer=peer;
+  peer.on('open',()=>{waitUI(code,pub);if(pub)p2pLobby(code)});
+  peer.on('error',e=>{if(e.type==='unavailable-id'){peer.destroy();p2pHost(newCode(),pub)}else if(!G.net||G.net.done)p2pFail('Connection problem ('+e.type+'). Try again.')});
+  peer.on('connection',c=>{if(P2P.conn){c.on('open',()=>{c.send({t:'full'});setTimeout(()=>c.close(),400)});return}
+    P2P.conn=c;c.on('open',async()=>{if(P2P.lobby){try{P2P.lobby.destroy()}catch(e){}P2P.lobby=null}
+      P2P.doc={code,pub,host:NET.me,guest:'opponent',hc:Math.random()<.5?1:-1,st:'play',mv:[],res:null,at:Date.now()};
+      c.send({t:'hello',doc:P2P.doc,rating:await ratingOf(NET.me)});p2pWire(c);startOnline(P2P.doc)})})}
+// waiting for a random opponent: hold the lobby name and hand out my room code
+function p2pLobby(code){const lob=new Peer(LOBBY);P2P.lobby=lob;
+  lob.on('connection',c=>c.on('open',()=>{c.send({t:'room',code});setTimeout(()=>{try{c.close()}catch(e){}},1500)}));
+  lob.on('error',e=>{if(e.type==='unavailable-id'){try{lob.destroy()}catch(e){}P2P.lobby=null;
+    // someone else took the lobby a moment ago: give up my room and join theirs
+    setTimeout(()=>{if($('online').dataset.st==='wait'&&!P2P.conn){p2pClose();p2pQuick()}},300)}})}
+// Play with no code: find whoever waits in the lobby, or become the one waiting
+async function p2pQuick(){await loadPeerJS();onUI('wait');onMsg('Looking for an opponent…');p2pClose();const peer=new Peer();P2P.peer=peer;let done=false;
+  const giveUp=()=>{if(done)return;done=true;try{peer.destroy()}catch(e){}P2P.peer=null;
+    if(++P2P.tries>4){P2P.tries=0;p2pFail('Could not reach the matchmaking lobby. Check your connection and try again.')}else p2pHost(newCode(),true)};
+  peer.on('open',()=>{const c=peer.connect(LOBBY,{reliable:true}),to=setTimeout(giveUp,7000);
+    c.on('data',m=>{if(m&&m.t==='room'&&!done){done=true;clearTimeout(to);try{peer.destroy()}catch(e){}P2P.peer=null;p2pJoin(m.code,true)}})});
+  peer.on('error',e=>{if(e.type==='peer-unavailable')giveUp();else if(!done){done=true;p2pFail('Connection problem ('+e.type+'). Try again.')}})}
+// guest: connect to a room by its code
+async function p2pJoin(code,quick){await loadPeerJS();if(!quick){onUI('wait');onMsg(`Joining room ${code}…`)}p2pClose();const peer=new Peer();P2P.peer=peer;
+  const nope=t=>{if(quick)return p2pQuick();p2pFail(t)};
+  peer.on('open',()=>{const c=peer.connect(PREFIX+code,{reliable:true}),to=setTimeout(()=>nope(`There is no open room ${code}. Check the code with your friend.`),9000);
+    c.on('open',()=>{clearTimeout(to);P2P.conn=c;p2pWire(c)});
+    c.on('data',m=>{if(m&&m.t==='full'){clearTimeout(to);nope(`Room ${code} already has two players.`)}})});
+  peer.on('error',e=>{if(e.type==='peer-unavailable')nope(`There is no open room ${code}. Check the code with your friend.`);else if(!G.net||G.net.done)p2pFail('Connection problem ('+e.type+'). Try again.')})}
+function p2pWire(c){c.on('data',async m=>{if(!m||typeof m!=='object')return;
+    if(m.t==='hello'&&m.doc){P2P.tries=0;P2P.opp=m.rating||null;const d=m.doc;P2P.doc={code:String(d.code).slice(0,8),pub:!!d.pub,host:'opponent',guest:NET.me,hc:d.hc===1?1:-1,st:'play',mv:[],res:null,at:Date.now()};
+      c.send({t:'hi',rating:await ratingOf(NET.me)});startOnline(P2P.doc)}
+    else if(m.t==='hi'){P2P.opp=m.rating||null;if(G.net)showOpp(G.net.opp)}
+    else if(m.t==='upd'&&P2P.doc&&m.data){const u=m.data;if(Array.isArray(u.mv))P2P.doc.mv=u.mv.filter(x=>typeof x==='string').slice(0,600);
+      if(u.res&&typeof u.res==='object')P2P.doc.res={type:String(u.res.type),win:u.res.win===1?1:-1},P2P.doc.st='done';if(u.rating)P2P.opp=u.rating;
+      if(G.mode==='online'&&G.net&&G.net.code===P2P.doc.code)applyRoom(P2P.doc);if(u.rating&&G.net)showOpp(G.net.opp)}});
+  c.on('close',()=>{if(P2P.conn!==c)return;P2P.conn=null;if(G.mode==='online'&&G.net&&!G.over){G.over={type:'left',win:G.human};sfx('end');refresh();finishOnline()}})}
+function p2pSend(data,quiet){if(P2P.doc&&!quiet)Object.assign(P2P.doc,data);try{P2P.conn&&P2P.conn.open&&P2P.conn.send({t:'upd',data})}catch(e){}return Promise.resolve()}
 
 /* ---------- rating: every position is searched; a move "loses" the drop in score it causes (centipawns), averaged per player ---------- */
 const ELO_OF=acpl=>Math.round(Math.max(100,Math.min(2800,3100*Math.exp(-.0105*acpl))));
@@ -1488,17 +1539,17 @@ async function analyzeGame(){const H=G.hist.slice(),fin=G.s,me=G.human,el=$('onR
   const L={1:[],'-1':[]};for(let i=0;i<H.length;i++)L[H[i].s.t].push(Math.min(600,Math.max(0,sc[i]+sc[i+1])));
   const avg=a=>a.reduce((x,y)=>x+y,0)/Math.max(1,a.length),blund=a=>a.filter(x=>x>=200).length,mine=avg(L[me]),theirs=avg(L[-me]),pm=ELO_OF(mine),po=ELO_OF(theirs);
   el.textContent=`This game: you played like Elo ${pm} (average loss ${Math.round(mine)} centipawns, ${blund(L[me])} blunders). Your opponent played like Elo ${po} (${Math.round(theirs)} centipawns, ${blund(L[-me])} blunders).`;
-  try{const ref=NET.db.doc('ratings/'+NET.me),o=await ref.get(),od=o.exists?o.data():{},g=od.games||0;
-    const elo=g?Math.round(od.elo+(pm-od.elo)*Math.max(.2,1/(g+1))):pm;await ref.set({elo,games:g+1,last:pm,at:Date.now()});showMine();if(G.net)showOpp(G.net.opp)}catch(e){}}
-async function ratingOf(id){try{const s=await NET.db.doc('ratings/'+id).get();return s.exists?s.data():null}catch(e){return null}}
+  try{const od=(await ratingOf(NET.me))||{},g=od.games||0,elo=g?Math.round(od.elo+(pm-od.elo)*Math.max(.2,1/(g+1))):pm,rec={elo,games:g+1,last:pm,at:Date.now()};
+    if(NET.mode==='p2p'){localStorage.setItem(RATE_KEY,JSON.stringify(rec));p2pSend({rating:rec},true)}else await NET.db.doc('ratings/'+NET.me).set(rec);showMine();if(G.net)showOpp(G.net.opp)}catch(e){}}
+async function ratingOf(id){if(NET.mode==='p2p'){if(id!==NET.me)return P2P.opp;try{return JSON.parse(localStorage.getItem(RATE_KEY)||'null')}catch(e){return null}}try{const s=await NET.db.doc('ratings/'+id).get();return s.exists?s.data():null}catch(e){return null}}
 async function showMine(){const r=await ratingOf(NET.me);$('onMine').textContent=r?`Your online rating: Elo ${r.elo} (${r.games} game${r.games===1?'':'s'} analysed).`:'Your online rating: not rated yet. Finish a game to get one.'}
-async function showOpp(id){const el=$('onOpp');if(!id){el.hidden=true;return}let name='';try{const ps=await NET.user.profiles([id]);name=ps&&ps[id]&&ps[id].name||''}catch(e){}
+async function showOpp(id){const el=$('onOpp');if(!id){el.hidden=true;return}let name='';if(NET.user)try{const ps=await NET.user.profiles([id]);name=ps&&ps[id]&&ps[id].name||''}catch(e){}
   const r=await ratingOf(id);el.textContent=`Opponent: ${name||'another player'} · ${r?`Elo ${r.elo} (${r.games} game${r.games===1?'':'s'})`:'not rated yet'}`;el.hidden=false}
 
-$('onPlay').onclick=()=>{if(!NET.db)return;const c=$('onCode').value.trim().toUpperCase().replace(/[^A-Z0-9]/g,'');if(c&&c.length!==5)return onMsg('Room codes have 5 letters or numbers.');
-  (c?joinCode(c):quickMatch()).catch(e=>{onUI('idle');onMsg('Could not reach the game server ('+(e&&e.code||'error')+').')})};
+$('onPlay').onclick=()=>{if(!NET.mode)return;const c=$('onCode').value.trim().toUpperCase().replace(/[^A-Z0-9]/g,'');if(c&&c.length!==5)return onMsg('Room codes have 5 letters or numbers.');
+  (NET.mode==='p2p'?(c?p2pJoin(c):p2pQuick()):c?joinCode(c):quickMatch()).catch(e=>{onUI('idle');onMsg('Could not reach the game server ('+(e&&e.code||'error')+').')})};
 $('onCode').addEventListener('keydown',e=>{if(e.key==='Enter')$('onPlay').click()});
-$('onCreate').onclick=()=>{if(!NET.db)return;onUI('wait');onMsg('Making a room…');createRoom(false).catch(e=>{onUI('idle');onMsg('Could not make a room ('+(e&&e.code||'error')+').')})};
+$('onCreate').onclick=()=>{if(!NET.mode)return;onUI('wait');onMsg('Making a room…');(NET.mode==='p2p'?p2pHost(newCode(),false):createRoom(false)).catch(e=>{onUI('idle');onMsg('Could not make a room ('+(e&&e.code||'error')+').')})};
 $('onCancel').onclick=()=>cancelWait();
 // two clicks to resign (dialogs are blocked inside the artifact frame)
 let resignArm=0;$('onResign').onclick=()=>{const b=$('onResign');if(Date.now()-resignArm<3000){resignArm=0;b.textContent='Resign';resignOnline();return}
