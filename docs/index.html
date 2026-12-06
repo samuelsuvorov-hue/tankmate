@@ -1181,8 +1181,10 @@ const PNAME=[,'Pawn','Knight','Bishop','Rook','Queen','King'];
 const PARTS={1:{lo:.27,hi:.3,cx:.04,cz:.05,r:.22,gear:.225},2:{gear:.185},3:{lo:.2,hi:.22,cx:-.13,cz:0,r:.18,gear:.14},
   4:{lo:.199,hi:.21,cx:0,cz:-.17,r:.25,gear:.13},5:{lo:.253,hi:.28,cx:.085,cz:-.04,r:.22,gear:.175},6:{lo:.186,hi:.2,cx:0,cz:-.15,r:.25,gear:.15}};
 const wrapA=a=>Math.atan2(Math.sin(a),Math.cos(a));
-// the gun is the long turret piece reaching furthest out from the ring (the turret body is long too, but sits on the ring)
-function splitTank(root,P){const parts=[[],[],[]];let barrel=null;root.updateMatrixWorld(true);
+// the gun is the long turret piece reaching furthest out from the ring (the turret body is long too, but sits on the ring).
+// Loose pieces on the gun's line (muzzle brakes, barrel sleeves) are turret too, so they turn with the gun: hence two passes over all meshes.
+const SMALL=.09;
+function splitTank(root,P){const parts=[[],[],[]],all=[];let barrel=null;root.updateMatrixWorld(true);
   root.traverse(o=>{if(!o.isMesh)return;const g=o.geometry.clone().applyMatrix4(o.matrixWorld),pos=g.attributes.position,n=pos.count;
     const idx=g.index?g.index.array:Uint32Array.from({length:n},(_,i)=>i),keys=new Map(),w=new Int32Array(n);
     for(let i=0;i<n;i++){const k=Math.round(pos.getX(i)*1e4)+','+Math.round(pos.getY(i)*1e4)+','+Math.round(pos.getZ(i)*1e4);let id=keys.get(k);if(id==null){id=keys.size;keys.set(k,id)}w[i]=id}
@@ -1192,11 +1194,32 @@ function splitTank(root,P){const parts=[[],[],[]];let barrel=null;root.updateMat
       if(x<b[0])b[0]=x;if(x>b[1])b[1]=x;if(y<b[2])b[2]=y;if(y>b[3])b[3]=y;if(z<b[4])b[4]=z;if(z>b[5])b[5]=z}
     const cls=new Map();for(const[c,b]of bb){const len=Math.max(b[1]-b[0],b[5]-b[4]),bx=(b[0]+b[1])/2,bz=(b[4]+b[5])/2;
       const tur=P.lo!=null&&b[2]>=P.lo&&b[3]>=P.hi&&(Math.hypot(bx-P.cx,bz-P.cz)<P.r||len>.25);
-      const reach=Math.hypot(bx-P.cx,bz-P.cz);if(tur&&len>.2&&reach>.1&&(!barrel||reach>barrel.reach))barrel={reach,x:bx,z:bz};cls.set(c,tur?2:b[3]<=P.gear?0:1)}
-    const out=[[],[],[]];for(let t=0;t<idx.length;t+=3)out[cls.get(find(w[idx[t]]))].push(idx[t],idx[t+1],idx[t+2]);
-    for(let k=0;k<3;k++)if(out[k].length){const ng=new THREE.BufferGeometry();for(const a in g.attributes)ng.setAttribute(a,g.attributes[a]);ng.setIndex(out[k]);parts[k].push(new THREE.Mesh(ng,o.material))}});
+      const reach=Math.hypot(bx-P.cx,bz-P.cz);if(tur&&len>.2&&reach>.1&&(!barrel||reach>barrel.reach))barrel={reach,x:bx,z:bz,b};cls.set(c,tur?2:b[3]<=P.gear?0:1)}
+    all.push({o,g,idx,w,find,bb,cls})});
+  // a hull piece joins the gun if it sits on the barrel's line (within m of its thin sides), does not reach below it, and overlaps its length (+.1 past the muzzle)
+  if(barrel){const B=barrel.b,ax=B[1]-B[0]>B[5]-B[4]?0:4,th=4-ax,m=.03;
+    for(const M of all)for(const[c,b]of M.bb)if(M.cls.get(c)===1){const ct=(b[th]+b[th+1])/2,cy=(b[2]+b[3])/2;
+      if(ct>B[th]-m&&ct<B[th+1]+m&&cy>B[2]-m&&cy<B[3]+m&&b[2]>=B[2]-.02&&b[ax]<B[ax+1]+.1&&b[ax+1]>B[ax]-.1&&Math.max(b[1]-b[0],b[5]-b[4])<.2)M.cls.set(c,2)}}
+  // small loose details (hatches, handles, stowage, lights) go with the big part they touch most, so they ride along when it turns or bounces
+  {const h=.012,cell=new Map(),K=(x,y,z)=>((x+512)*1024+y+512)*1024+z+512,key=(x,y,z)=>K(Math.floor(x/h),Math.floor(y/h),Math.floor(z/h)),size=b=>Math.max(b[1]-b[0],b[3]-b[2],b[5]-b[4]);
+    // small track pieces count as track too (a belt is hundreds of loose links), keyed by owner so a piece never counts itself
+    const gcell=new Map();let uid=0;
+    for(const M of all){const pa=M.g.attributes.position,ids=new Map();for(let i=0;i<pa.count;i++){const c=M.find(M.w[i]),k=key(pa.getX(i),pa.getY(i),pa.getZ(i));
+      if(size(M.bb.get(c))>=SMALL)cell.set(k,(cell.get(k)||0)|1<<M.cls.get(c));
+      else if(M.cls.get(c)===0){let u=ids.get(c);if(u==null)ids.set(c,u=++uid);const o=gcell.get(k);gcell.set(k,o==null||o===u?u:-1)}}M.uid=ids}
+    const moved=[];for(const M of all){const pa=M.g.attributes.position,hit=new Map();
+      for(let i=0;i<pa.count;i++){const c=M.find(M.w[i]);if(size(M.bb.get(c))>=SMALL)continue;let n=hit.get(c);if(!n)hit.set(c,n=[0,0,0]);
+        const x=Math.floor(pa.getX(i)/h),y=Math.floor(pa.getY(i)/h),z=Math.floor(pa.getZ(i)/h);
+        const me=M.uid&&M.uid.get(c);for(let r=1;r<5;r+=3){let m=0;for(let a=-r;a<=r;a++)for(let b=-r;b<=r;b++)for(let d=-r;d<=r;d++){const q=K(x+a,y+b,z+d),o=gcell.get(q);m|=(cell.get(q)||0)|(o!=null&&o!==me?1:0)}
+          if(m){for(let k=0;k<3;k++)if(m>>k&1)n[k]+=r===1?4:1;break}}}
+      // track pieces only ever leave for the hull (never the turret), and a part already on the hull never drops onto the tracks
+      for(const[c,n]of hit){const cur=M.cls.get(c);if(cur===0)n[2]=0;else n[0]=0;const best=n.indexOf(Math.max(...n));
+        if(n[best]>0&&best!==cur&&n[best]>n[cur]){M.cls.set(c,best);moved.push(cur+'>'+best)}}}
+    if(window.SPLITLOG)SPLITLOG.push(moved.join(' '))}
+  for(const{o,g,idx,w,find,cls}of all){const out=[[],[],[]];for(let t=0;t<idx.length;t+=3)out[cls.get(find(w[idx[t]]))].push(idx[t],idx[t+1],idx[t+2]);
+    for(let k=0;k<3;k++)if(out[k].length){const ng=new THREE.BufferGeometry();for(const a in g.attributes)ng.setAttribute(a,g.attributes[a]);ng.setIndex(out[k]);parts[k].push(new THREE.Mesh(ng,o.material))}}
   return{parts,barrel}}
-// kings: solid plates over the hull's turret-ring opening and under the turret, cut to the outline of the turret's base
+// every turret: solid plates over the hull's turret-ring opening and under the turret, cut to the outline of the turret's base
 // (2D convex hull of its lowest vertices), so neither shows a hole when the turret turns or is blown off
 function capTurret(tur,upper,tn,P,c){const pts=[];let minY=Infinity;
   const each=f=>{for(const m of tur){const g=m.geometry,pa=g.attributes.position,ix=g.index?g.index.array:null,n=ix?ix.length:pa.count;
@@ -1207,13 +1230,19 @@ function capTurret(tur,upper,tn,P,c){const pts=[];let minY=Infinity;
   for(let i=pts.length-1;i>=0;i--){const p=pts[i];while(hi.length>1&&cr(hi[hi.length-2],hi[hi.length-1],p)<=0)hi.pop();hi.push(p)}
   const ring=lo.slice(0,-1).concat(hi.slice(0,-1)),sh=new THREE.Shape(ring.map(([x,z])=>new THREE.Vector2(x,-z)));
   const mat=tankMat({color:new THREE.Color(0x4a4a46)},c),plate=y=>{const m=new THREE.Mesh(new THREE.ShapeGeometry(sh).rotateX(-Math.PI/2).translate(0,y,0),mat);m.castShadow=m.receiveShadow=true;return m};
-  upper.add(plate(minY-.004));const tp=plate(minY+.0015);tp.position.set(-P.cx,-P.lo,-P.cz);tn.add(tp)}
+  // the hull's plate stays put while the turret turns, so it is the biggest circle round the pivot that fits inside the turret's base
+  let rr=Infinity;for(let i=0;i<ring.length;i++){const a=ring[i],b=ring[(i+1)%ring.length],dx=b[0]-a[0],dz=b[1]-a[1],L2=dx*dx+dz*dz||1e-9,
+    k=Math.max(0,Math.min(1,((P.cx-a[0])*dx+(P.cz-a[1])*dz)/L2));rr=Math.min(rr,Math.hypot(a[0]+k*dx-P.cx,a[1]+k*dz-P.cz))}
+  const hp=new THREE.Mesh(new THREE.CircleGeometry(rr*.98,48).rotateX(-Math.PI/2).translate(P.cx,minY-.004,P.cz),mat);hp.receiveShadow=true;upper.add(hp);const tp=plate(minY+.0015);tp.position.set(-P.cx,-P.lo,-P.cz);tn.add(tp)}
 // piece -> lower (gear) + susp (springs) -> upper (hull) -> tur (turret, pivoting on its ring). The turret's "forward" is where its gun points.
-function tankTemplate(t,c,gl,T=TANK[t]){const P=T.P||PARTS[t],{parts:[gear,hull,tur],barrel}=splitTank(gl.scene,P),root=new THREE.Group();
+// both colours share one split (it is the slow part of loading); each gets its own meshes over the same geometry
+const SPLITS=new WeakMap();function splitOnce(gl,P){let r=SPLITS.get(gl);if(!r)SPLITS.set(gl,r=splitTank(gl.scene,P));
+  return{barrel:r.barrel,parts:r.parts.map(a=>a.map(m=>new THREE.Mesh(m.geometry,m.material)))}}
+function tankTemplate(t,c,gl,T=TANK[t]){const P=T.P||PARTS[t],{parts:[gear,hull,tur],barrel}=splitOnce(gl,P),root=new THREE.Group();
   const shell=()=>{const g=new THREE.Group();g.rotation.y=T.yaw;g.scale.setScalar(T.len);return g},lower=shell(),upper=shell(),susp=new THREE.Group();
   susp.name='susp';lower.name='lower';susp.add(upper);root.add(lower,susp);for(const m of gear)lower.add(m);if(T.tracks)lower.add(trackMesh(T.tracks));for(const m of hull)upper.add(m);
   if(tur.length){const tn=new THREE.Group();tn.name='tur';tn.position.set(P.cx,P.lo,P.cz);for(const m of tur){m.position.set(-P.cx,-P.lo,-P.cz);tn.add(m)}
-    if(t===6)capTurret(tur,upper,tn,P,c);
+    capTurret(tur,upper,tn,P,c);
     let off=barrel?wrapA(Math.atan2(barrel.x-P.cx,barrel.z-P.cz)+T.yaw):0;if(Math.abs(off)<.08)off=0;tn.userData.off=off;tn.rotation.y=-off;upper.add(tn)}
   root.traverse(o=>{if(o.isMesh){o.material=tankMat(o.material,c);o.castShadow=o.receiveShadow=true}});
   root.updateMatrixWorld(true);const fb=new THREE.Box3().setFromObject(lower);root.userData.foot={hl:Math.max(-fb.min.z,fb.max.z)*.96,hw:Math.max(-fb.min.x,fb.max.x)*.92};return root}
